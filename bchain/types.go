@@ -79,15 +79,15 @@ type Vout struct {
 // Tx is blockchain transaction
 // unnecessary fields are commented out to avoid overhead
 type Tx struct {
-	Hex         string `json:"hex" ts_doc:"Hex-encoded transaction data."`
-	Txid        string `json:"txid" ts_doc:"Transaction ID (hash)."`
-	Version     int32  `json:"version" ts_doc:"Transaction version number."`
-	LockTime    uint32 `json:"locktime" ts_doc:"Locktime specifying earliest time/block a tx can be mined."`
-	VSize       int64  `json:"vsize,omitempty" ts_doc:"Virtual size of the transaction (for SegWit-based networks)."`
-	Vin         []Vin  `json:"vin" ts_doc:"List of inputs."`
-	Vout        []Vout `json:"vout" ts_doc:"List of outputs."`
-	BlockHeight uint32 `json:"blockHeight,omitempty" ts_doc:"Block height in which this transaction was included."`
-	// BlockHash     string `json:"blockhash,omitempty"`
+	Hex              string      `json:"hex" ts_doc:"Hex-encoded transaction data."`
+	Txid             string      `json:"txid" ts_doc:"Transaction ID (hash)."`
+	Version          int32       `json:"version" ts_doc:"Transaction version number."`
+	LockTime         uint32      `json:"locktime" ts_doc:"Locktime specifying earliest time/block a tx can be mined."`
+	VSize            int64       `json:"vsize,omitempty" ts_doc:"Virtual size of the transaction (for SegWit-based networks)."`
+	Vin              []Vin       `json:"vin" ts_doc:"List of inputs."`
+	Vout             []Vout      `json:"vout" ts_doc:"List of outputs."`
+	BlockHeight      uint32      `json:"blockHeight,omitempty" ts_doc:"Block height in which this transaction was included."`
+	BlockHash        string      `json:"blockhash,omitempty" ts_doc:"Hash of the block containing this transaction."`
 	Confirmations    uint32      `json:"confirmations,omitempty" ts_doc:"Number of confirmations the transaction has."`
 	Time             int64       `json:"time,omitempty" ts_doc:"Timestamp when the transaction was broadcast or included in a block."`
 	Blocktime        int64       `json:"blocktime,omitempty" ts_doc:"Timestamp of the block in which the transaction was mined."`

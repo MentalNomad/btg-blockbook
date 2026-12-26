@@ -87,17 +87,17 @@ type Tx struct {
 	// block 256818 has version 2187681472, which overflows int32). It is
 	// bit-cast to int32 in ParseTxFromJson to match the value the binary
 	// block parser produces via wire.MsgTx.Deserialize.
-	Version     uint32       `json:"version"`
-	LockTime    uint32       `json:"locktime"`
-	VSize       int64        `json:"vsize,omitempty"`
-	Vin         []bchain.Vin `json:"vin"`
-	Vout        []Vout       `json:"vout"`
-	BlockHeight uint32       `json:"blockHeight,omitempty"`
-	// BlockHash     string `json:"blockhash,omitempty"`
-	Confirmations    uint32      `json:"confirmations,omitempty"`
-	Time             int64       `json:"time,omitempty"`
-	Blocktime        int64       `json:"blocktime,omitempty"`
-	CoinSpecificData interface{} `json:"-"`
+	Version          uint32       `json:"version"`
+	LockTime         uint32       `json:"locktime"`
+	VSize            int64        `json:"vsize,omitempty"`
+	Vin              []bchain.Vin `json:"vin"`
+	Vout             []Vout       `json:"vout"`
+	BlockHeight      uint32       `json:"blockHeight,omitempty"`
+	BlockHash        string       `json:"blockhash,omitempty"`
+	Confirmations    uint32       `json:"confirmations,omitempty"`
+	Time             int64        `json:"time,omitempty"`
+	Blocktime        int64        `json:"blocktime,omitempty"`
+	CoinSpecificData interface{}  `json:"-"`
 }
 
 // ParseTxFromJson parses JSON message containing transaction and returns Tx struct
@@ -123,6 +123,7 @@ func (p *BitcoinParser) ParseTxFromJson(msg json.RawMessage) (*bchain.Tx, error)
 	tx.Blocktime = bitcoinTx.Blocktime
 	tx.CoinSpecificData = bitcoinTx.CoinSpecificData
 	tx.Vout = make([]bchain.Vout, len(bitcoinTx.Vout))
+	tx.BlockHash = bitcoinTx.BlockHash
 
 	for i := range bitcoinTx.Vout {
 		bitcoinVout := &bitcoinTx.Vout[i]

@@ -1412,3 +1412,15 @@ func TestParseTxFromJson_VersionOverflow(t *testing.T) {
 		})
 	}
 }
+
+func TestParseTxFromJsonPreservesBlockHash(t *testing.T) {
+	p := NewBitcoinParser(GetChainParams("regtest"), &Configuration{})
+	const blockHash = "0000000000000000000000000000000000000000000000000000000000000001"
+	tx, err := p.ParseTxFromJson([]byte(`{"txid":"0000000000000000000000000000000000000000000000000000000000000002","blockhash":"` + blockHash + `","confirmations":2,"vin":[],"vout":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.BlockHash != blockHash {
+		t.Fatalf("BlockHash = %q, want %q", tx.BlockHash, blockHash)
+	}
+}

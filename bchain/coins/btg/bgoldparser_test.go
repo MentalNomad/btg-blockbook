@@ -4,6 +4,7 @@ package btg
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io/ioutil"
@@ -11,9 +12,108 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/martinboehm/btcd/chaincfg/chainhash"
+	"github.com/martinboehm/btcd/wire"
 	"github.com/martinboehm/btcutil/chaincfg"
 	"github.com/trezor/blockbook/bchain/coins/btc"
 )
+
+func TestChainParams(t *testing.T) {
+	main := GetChainParams("main")
+	test := GetChainParams("test")
+	regtest := GetChainParams("regtest")
+
+	if main.Net != MainnetMagic || main.Bech32HRPSegwit != "btg" {
+		t.Fatalf("unexpected mainnet params: net=%x hrp=%q", uint32(main.Net), main.Bech32HRPSegwit)
+	}
+	if test.Net != TestnetMagic || test.Bech32HRPSegwit != "tbtg" {
+		t.Fatalf("unexpected testnet params: net=%x hrp=%q", uint32(test.Net), test.Bech32HRPSegwit)
+	}
+	if regtest == &chaincfg.RegressionNetParams {
+		t.Fatal("BTG regtest must not reuse the mutable global Bitcoin regtest params")
+	}
+	if regtest.Net != chaincfg.RegressionNetParams.Net || regtest.Bech32HRPSegwit != "btgrt" {
+		t.Fatalf("unexpected regtest params: net=%x hrp=%q", uint32(regtest.Net), regtest.Bech32HRPSegwit)
+	}
+	if !bytes.Equal(regtest.PubKeyHashAddrID, test.PubKeyHashAddrID) || !bytes.Equal(regtest.ScriptHashAddrID, test.ScriptHashAddrID) {
+		t.Fatal("BTG regtest legacy address prefixes must match BTG testnet")
+	}
+	if !chaincfg.IsBech32SegwitPrefix("btgrt1") {
+		t.Fatal("BTG regtest Bech32 prefix was not registered")
+	}
+	notary := GetChainParams("notarynet")
+	if notary.Name != "notarynet" || notary.Bech32HRPSegwit != "tnbtg" || notary.Net != NotarynetMagic {
+		t.Fatalf("unexpected Notarynet params: name=%q net=%x hrp=%q", notary.Name, uint32(notary.Net), notary.Bech32HRPSegwit)
+	}
+	if notary.PubKeyHashAddrID[0] != 111 || notary.ScriptHashAddrID[0] != 196 || notary.HDPublicKeyID != [4]byte{4, 53, 135, 207} {
+		t.Fatal("unexpected Notarynet address or extended public key prefixes")
+	}
+	if notary.GenesisHash == nil || notary.GenesisHash.String() != "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6" || len(notary.DNSSeeds) != 0 {
+		t.Fatal("unexpected Notarynet genesis or DNS configuration")
+	}
+}
+
+func TestNotarynetChallengeHash(t *testing.T) {
+	got, err := NotarynetChallengeHash("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "c859b857f45f24c6d4bf1d79993edd4a15877ee272d6dc0f93b479b4bd6fd254" {
+		t.Fatalf("default challenge hash = %s", got)
+	}
+	if _, err := NotarynetChallengeHash("zz"); err == nil {
+		t.Fatal("invalid challenge script was accepted")
+	}
+}
+
+func TestNotarynetBlockHeaderRequiresEmptySolutionAndZeroReservedNonce(t *testing.T) {
+	block := make([]byte, headerFixedLength+1)
+	binary.LittleEndian.PutUint32(block[68:72], 1)
+	if err := validateNotarynetBlockHeader(block); err != nil {
+		t.Fatal(err)
+	}
+	block[headerFixedLength] = 1
+	if err := validateNotarynetBlockHeader(block); err == nil {
+		t.Fatal("nonempty notarynet header solution was accepted")
+	}
+	block[headerFixedLength] = 0
+	block[72] = 1
+	if err := validateNotarynetBlockHeader(block); err == nil {
+		t.Fatal("nonzero reserved field was accepted")
+	}
+	block[72] = 0
+	block[108] = 1
+	if err := validateNotarynetBlockHeader(block); err == nil {
+		t.Fatal("nonzero notarynet nonce was accepted")
+	}
+	if err := validateNotarynetBlockHeader(make([]byte, headerFixedLength)); err == nil {
+		t.Fatal("truncated notarynet header was accepted")
+	}
+}
+
+func TestRegtestAddressRoundTrip(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("regtest"), &btc.Configuration{})
+	addresses := []string{
+		"btgrt1qpyp9rxqv6q5lp3s0vuz4rk9w9n8q5n2rnfucz2",
+		"btgrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kpr4nav",
+		"btgrt1qq6hag67dl53wl99vzg42z8eyzfz2xlkvtay4yc",
+	}
+	for _, address := range addresses {
+		t.Run(address, func(t *testing.T) {
+			desc, err := p.GetAddrDescFromAddress(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, searchable, err := p.GetAddressesFromAddrDesc(desc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !searchable || len(got) != 1 || got[0] != address {
+				t.Fatalf("unexpected regtest address round trip: addresses=%v searchable=%v", got, searchable)
+			}
+		})
+	}
+}
 
 func TestMain(m *testing.M) {
 	c := m.Run()
@@ -26,6 +126,60 @@ type testBlock struct {
 	time int64
 	txs  []string
 	prev string
+}
+
+type historyBoundaryBlock struct {
+	height  int
+	size    int
+	time    int64
+	prev    string
+	txCount int
+	txs     []string
+}
+
+var historyBoundaryBlocks = []historyBoundaryBlock{
+	{
+		height:  491406,
+		size:    1037383,
+		time:    1508807855,
+		prev:    "0000000000000000007ef98709e522756895f670c8a2695ffd0844abb0db6aa0",
+		txCount: 2343,
+		txs: []string{
+			"f671762da441d2e18a4419c1d119a025ca8225df9ab10f182973dd1c4a6bf7ca",
+		},
+	},
+	{
+		height:  491407,
+		size:    1621,
+		time:    1510493641,
+		prev:    "000000000000000000b23dfce1c518814ec15cc1416f5e72af1844c17d470244",
+		txCount: 1,
+		txs: []string{
+			"8e4365ec5a2c0b5c08cce4540a8c6c3fdad4dfe0f208a908ab11daf1dec329d4",
+		},
+	},
+	{
+		height:  536199,
+		size:    1688,
+		time:    1530655029,
+		prev:    "000000003be05a463edc82081a6293a7b4f53df740c15b709fa0b7e6c7c065be",
+		txCount: 1,
+		txs: []string{
+			"98e7ab3c31fa459d4468aa7e0241d34b7375e9a8141c8bc4b986be67d33f37c8",
+		},
+	},
+	{
+		height:  536200,
+		size:    2951,
+		time:    1530655166,
+		prev:    "000000004a6cd579b132e0cb22254eaa2aa116d5dc8ec0ed007a061736e66104",
+		txCount: 3,
+		txs: []string{
+			"8fd861d43d8f4f5883b92067a6ff723ddba6a03ed970f6fed1411dd03addfe18",
+			"5c70f1224b67889c87671bc770920786c6707995c6fab9f922255828aa1a43bb",
+			"5e75005965773c0208c27bc9d1e2f1ce0d995f17037289d874cd676ada829d4c",
+		},
+	},
 }
 
 var testParseBlockTxs = map[int]testBlock{
@@ -127,6 +281,17 @@ func helperLoadBlock(t *testing.T, height int) []byte {
 	return b
 }
 
+func helperLoadHistoryBoundaryBlock(t *testing.T, height int) []byte {
+	t.Helper()
+	name := fmt.Sprintf("mainnet-%d.rpc.block", height)
+	path := filepath.Join("testdata", "history", name)
+	d, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func TestParseBlock(t *testing.T) {
 	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
 
@@ -159,5 +324,84 @@ func TestParseBlock(t *testing.T) {
 				t.Errorf("ParseBlock() transaction %d: got %s, want %s", ti, blk.Txs[ti].Txid, tx)
 			}
 		}
+	}
+}
+
+func TestParseHistoryBoundaryBlocks(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
+
+	for _, tb := range historyBoundaryBlocks {
+		t.Run(fmt.Sprintf("height-%d", tb.height), func(t *testing.T) {
+			block := helperLoadHistoryBoundaryBlock(t, tb.height)
+			parsed, err := p.ParseBlock(block)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Size != tb.size {
+				t.Errorf("ParseBlock() block size: got %d, want %d", parsed.Size, tb.size)
+			}
+			if parsed.Time != tb.time {
+				t.Errorf("ParseBlock() block time: got %d, want %d", parsed.Time, tb.time)
+			}
+			if parsed.Prev != tb.prev {
+				t.Errorf("ParseBlock() prev hash: got %s, want %s", parsed.Prev, tb.prev)
+			}
+			if len(parsed.Txs) != tb.txCount {
+				t.Fatalf("ParseBlock() transaction count: got %d, want %d", len(parsed.Txs), tb.txCount)
+			}
+			for i, txid := range tb.txs {
+				if parsed.Txs[i].Txid != txid {
+					t.Errorf("ParseBlock() transaction %d: got %s, want %s", i, parsed.Txs[i].Txid, txid)
+				}
+			}
+		})
+	}
+}
+
+func TestParseBlockRejectsTruncatedExtendedHeader(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
+	block := helperLoadBlock(t, 532144)
+
+	for _, size := range []int{0, prevHashOffset + chainhash.HashSize - 1, timestampOffset + timestampLength - 1, headerFixedLength} {
+		if _, err := p.ParseBlock(block[:size]); err == nil {
+			t.Errorf("ParseBlock() accepted truncated input of %d bytes", size)
+		}
+	}
+}
+
+func TestParseBlockRejectsTruncatedSolution(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
+	block := helperLoadBlock(t, 532144)
+	solutionLength, err := wire.ReadVarInt(bytes.NewReader(block[headerFixedLength:]), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headerLength := headerFixedLength + 3 + int(solutionLength)
+	if _, err := p.ParseBlock(block[:headerLength-1]); err == nil {
+		t.Fatal("ParseBlock() accepted a truncated Equihash solution")
+	}
+}
+
+func TestParseBlockRejectsOverflowingSolutionLength(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
+	block := append(make([]byte, headerFixedLength), 0xff, 0x6b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)
+	if _, err := p.ParseBlock(block); err == nil {
+		t.Fatal("ParseBlock() accepted a solution length that wraps int64")
+	}
+}
+
+func TestParseBlockRejectsNonCanonicalSolutionLength(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
+	block := append(make([]byte, headerFixedLength), 0xfd, 0xfc, 0x00)
+	if _, err := p.ParseBlock(block); err == nil {
+		t.Fatal("ParseBlock() accepted a non-canonical CompactSize solution length")
+	}
+}
+
+func TestParseBlockRejectsTrailingData(t *testing.T) {
+	p := NewBGoldParser(GetChainParams("main"), &btc.Configuration{})
+	block := append(helperLoadBlock(t, 532144), 0x00)
+	if _, err := p.ParseBlock(block); err == nil {
+		t.Fatal("ParseBlock() accepted trailing bytes after the transaction vector")
 	}
 }

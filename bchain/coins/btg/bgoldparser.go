@@ -2,7 +2,10 @@ package btg
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"io"
 
 	"github.com/martinboehm/btcd/chaincfg/chainhash"
@@ -18,6 +21,9 @@ const (
 	MainnetMagic wire.BitcoinNet = 0x446d47e1
 	// TestnetMagic is testnet network constant
 	TestnetMagic wire.BitcoinNet = 0x456e48e2
+	// NotarynetMagic identifies the default challenge in the parser registry.
+	// Custom challenge identity is checked against the authenticated RPC source.
+	NotarynetMagic wire.BitcoinNet = 0xbd6fd254
 )
 
 var (
@@ -25,6 +31,12 @@ var (
 	MainNetParams chaincfg.Params
 	// TestNetParams are parser parameters for testnet
 	TestNetParams chaincfg.Params
+	// RegtestParams are the BTG-specific parser parameters for regtest. BTG
+	// intentionally shares Bitcoin's regtest magic and genesis, but uses its
+	// own SegWit HRP. Keep this separate from the global Bitcoin params.
+	RegtestParams chaincfg.Params
+	// NotarynetParams are the isolated parser parameters for Notarynet.
+	NotarynetParams chaincfg.Params
 )
 
 func init() {
@@ -38,11 +50,28 @@ func init() {
 	TestNetParams = chaincfg.TestNet3Params
 	TestNetParams.Net = TestnetMagic
 
+	RegtestParams = chaincfg.RegressionNetParams
+	RegtestParams.Name = "btg-regtest"
+	RegtestParams.PubKeyHashAddrID = append([]byte(nil), TestNetParams.PubKeyHashAddrID...)
+	RegtestParams.ScriptHashAddrID = append([]byte(nil), TestNetParams.ScriptHashAddrID...)
+
 	// Human-readable part for Bech32 encoded segwit addresses, as defined in
 	// BIP 173.
 	// see https://github.com/satoshilabs/slips/blob/master/slip-0173.md
 	MainNetParams.Bech32HRPSegwit = "btg"
 	TestNetParams.Bech32HRPSegwit = "tbtg"
+	RegtestParams.Bech32HRPSegwit = "btgrt"
+
+	NotarynetParams = chaincfg.TestNet3Params
+	NotarynetParams.Name = "notarynet"
+	NotarynetParams.Net = NotarynetMagic
+	NotarynetParams.PubKeyHashAddrID = []byte{111}
+	NotarynetParams.ScriptHashAddrID = []byte{196}
+	NotarynetParams.Bech32HRPSegwit = "tnbtg"
+	NotarynetParams.HDPrivateKeyID = [4]byte{0x04, 0x35, 0x83, 0x94}
+	NotarynetParams.HDPublicKeyID = [4]byte{0x04, 0x35, 0x87, 0xcf}
+	NotarynetParams.DNSSeeds = nil
+	NotarynetParams.GenesisHash, _ = chainhash.NewHashFromStr("00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6")
 }
 
 // BGoldParser handle
@@ -66,6 +95,12 @@ func GetChainParams(chain string) *chaincfg.Params {
 		if err == nil {
 			err = chaincfg.Register(&TestNetParams)
 		}
+		if err == nil {
+			err = chaincfg.Register(&RegtestParams)
+		}
+		if err == nil {
+			err = chaincfg.Register(&NotarynetParams)
+		}
 		if err != nil {
 			panic(err)
 		}
@@ -74,10 +109,43 @@ func GetChainParams(chain string) *chaincfg.Params {
 	case "test":
 		return &TestNetParams
 	case "regtest":
-		return &chaincfg.RegressionNetParams
+		return &RegtestParams
+	case "notarynet":
+		return &NotarynetParams
+	case "testnet3":
+		return &TestNetParams
 	default:
 		return &MainNetParams
 	}
+}
+
+// NotarynetChallengeHash returns SHA256d of the CompactSize-prefixed script
+// vector used by Core's signet challenge serialization.
+func NotarynetChallengeHash(challengeHex string) (string, error) {
+	if challengeHex == "" {
+		challengeHex = "51"
+	}
+	script, err := hex.DecodeString(challengeHex)
+	if err != nil || len(script) > 10000 {
+		return "", fmt.Errorf("invalid notarynet challenge script")
+	}
+	encoded := make([]byte, 0, len(script)+3)
+	switch n := len(script); {
+	case n < 253:
+		encoded = append(encoded, byte(n))
+	case n <= 0xffff:
+		encoded = append(encoded, 253, byte(n), byte(n>>8))
+	default:
+		encoded = append(encoded, 254, byte(n), byte(n>>8), byte(n>>16), byte(n>>24))
+	}
+	encoded = append(encoded, script...)
+	first := sha256.Sum256(encoded)
+	second := sha256.Sum256(first[:])
+	// Core hash display order reverses the raw digest.
+	for i, j := 0, len(second)-1; i < j; i, j = i+1, j-1 {
+		second[i], second[j] = second[j], second[i]
+	}
+	return hex.EncodeToString(second[:]), nil
 }
 
 // headerFixedLength is the length of fixed fields of a block (i.e. without solution)
@@ -89,6 +157,11 @@ const timestampLength = 4
 
 // ParseBlock parses raw block to our Block struct
 func (p *BGoldParser) ParseBlock(b []byte) (*bchain.Block, error) {
+	if p.Params.Name == "notarynet" {
+		if err := validateNotarynetBlockHeader(b); err != nil {
+			return nil, err
+		}
+	}
 	r := bytes.NewReader(b)
 	prev, err := readPrevBlockHash(r)
 	if err != nil {
@@ -105,6 +178,9 @@ func (p *BGoldParser) ParseBlock(b []byte) (*bchain.Block, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.Len() != 0 {
+		return nil, fmt.Errorf("unexpected trailing block data: %d bytes", r.Len())
+	}
 
 	txs := make([]bchain.Tx, len(w.Transactions))
 	for ti, t := range w.Transactions {
@@ -119,6 +195,30 @@ func (p *BGoldParser) ParseBlock(b []byte) (*bchain.Block, error) {
 		},
 		Txs: txs,
 	}, nil
+}
+
+func validateNotarynetBlockHeader(block []byte) error {
+	if len(block) < headerFixedLength+1 {
+		return fmt.Errorf("truncated notarynet block header")
+	}
+	height := binary.LittleEndian.Uint32(block[68:72])
+	if height == 0 {
+		return nil
+	}
+	if block[headerFixedLength] != 0 {
+		return fmt.Errorf("notarynet header solution length must be zero")
+	}
+	for _, value := range block[72:100] {
+		if value != 0 {
+			return fmt.Errorf("notarynet reserved header bytes must be zero")
+		}
+	}
+	for _, value := range block[108:140] {
+		if value != 0 {
+			return fmt.Errorf("notarynet header nonce must be zero")
+		}
+	}
+	return nil
 }
 
 func readPrevBlockHash(r io.ReadSeeker) (string, error) {
@@ -158,8 +258,22 @@ func getTimestampAndSkipHeader(r io.ReadSeeker, pver uint32) (int64, error) {
 		return 0, err
 	}
 
-	_, err = r.Seek(int64(size), io.SeekCurrent)
+	position, err := r.Seek(0, io.SeekCurrent)
 	if err != nil {
+		return 0, err
+	}
+	end, err := r.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, err
+	}
+	if _, err = r.Seek(position, io.SeekStart); err != nil {
+		return 0, err
+	}
+	remaining := end - position
+	if remaining < 0 || size > uint64(remaining) {
+		return 0, fmt.Errorf("equihash solution length %d exceeds remaining block data %d", size, remaining)
+	}
+	if _, err = r.Seek(int64(size), io.SeekCurrent); err != nil {
 		return 0, err
 	}
 

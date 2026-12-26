@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"net/http"
 	"os"
 	"reflect"
 	"time"
@@ -88,6 +89,9 @@ func init() {
 	BlockChainFactories["Bcash Testnet"] = bch.NewBCashRPC
 	BlockChainFactories["Bgold"] = btg.NewBGoldRPC
 	BlockChainFactories["Bgold Testnet"] = btg.NewBGoldRPC
+	BlockChainFactories["Bgold Testnet3"] = btg.NewBGoldRPC
+	BlockChainFactories["Bgold Regtest"] = btg.NewBGoldRPC
+	BlockChainFactories["Bgold Notarynet"] = btg.NewBGoldRPC
 	BlockChainFactories["Dash"] = dash.NewDashRPC
 	BlockChainFactories["Dash Testnet"] = dash.NewDashRPC
 	BlockChainFactories["Decred"] = dcr.NewDecredRPC
@@ -197,6 +201,20 @@ func NewBlockChain(coin string, configfile string, pushHandler func(bchain.Notif
 type blockChainWithMetrics struct {
 	b bchain.BlockChain
 	m *common.Metrics
+}
+
+func (c *blockChainWithMetrics) NotarizationAPIHandler() http.Handler {
+	if provider, ok := c.b.(interface{ NotarizationAPIHandler() http.Handler }); ok {
+		return provider.NotarizationAPIHandler()
+	}
+	return nil
+}
+
+func (c *blockChainWithMetrics) NotarynetNetworkLinks() map[string]string {
+	if provider, ok := c.b.(interface{ NotarynetNetworkLinks() map[string]string }); ok {
+		return provider.NotarynetNetworkLinks()
+	}
+	return nil
 }
 
 func (c *blockChainWithMetrics) observeRPCLatency(method string, start time.Time, err error) {
