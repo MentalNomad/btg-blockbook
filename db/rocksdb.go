@@ -1883,7 +1883,18 @@ func (d *RocksDB) disconnectBlock(height uint32, blockTxs []blockTxs) error {
 	if err := d.disconnectBlockFilter(wb, height); err != nil {
 		return err
 	}
-	return d.WriteBatch(wb)
+	if err := d.WriteBatch(wb); err != nil {
+		return err
+	}
+	// Keep the public/internal sync state aligned with the durable height
+	// column after a rollback. ConnectBlock updates this state through
+	// writeHeight, but the disconnect path deletes cfHeight directly.
+	if height == 0 {
+		d.is.UpdateBestHeight(0)
+	} else {
+		d.is.UpdateBestHeight(height - 1)
+	}
+	return nil
 }
 
 // DisconnectBlockRangeBitcoinType removes all data belonging to blocks in range lower-higher

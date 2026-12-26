@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -177,6 +178,12 @@ func (s *PublicServer) Run() error {
 func (s *PublicServer) ConnectFullPublicInterface() {
 	serveMux := s.serveMux
 	_, path := splitBinding(s.binding)
+	if provider, ok := s.chain.(interface{ NotarizationAPIHandler() http.Handler }); ok {
+		if handler := provider.NotarizationAPIHandler(); handler != nil {
+			serveMux.Handle(path+"api/v2/notarizations", handler)
+			serveMux.HandleFunc(path+"notarizations", s.htmlTemplateHandler(s.explorerNotarizations))
+		}
+	}
 	// support for test pages
 	serveMux.Handle(publicPath(path, "test-websocket.html"), prefixedStaticFileServer(publicPath(path, "")))
 	if s.internalExplorer {
@@ -435,6 +442,16 @@ func (s *PublicServer) newTemplateData(r *http.Request) *TemplateData {
 		InternalExplorer: s.internalExplorer && !s.is.InitialSync,
 		TOSLink:          api.Text.TOSLink,
 	}
+	if provider, ok := s.chain.(interface {
+		NotarizationAPIHandler() http.Handler
+		NotarynetNetworkLinks() map[string]string
+	}); ok {
+		t.Notarynet = provider.NotarizationAPIHandler() != nil
+		_, path := splitBinding(s.binding)
+		t.NotarynetAPIPath = publicPath(path, "api/v2/notarizations")
+		t.NotarizationsPagePath = publicPath(path, "notarizations")
+		t.NetworkLinks = configuredNetworkLinks(provider.NotarynetNetworkLinks())
+	}
 	if t.ChainType == bchain.ChainEthereumType {
 		t.FungibleTokenName = bchain.EthereumTokenStandardMap[bchain.FungibleToken]
 		t.NonFungibleTokenName = bchain.EthereumTokenStandardMap[bchain.NonFungibleToken]
@@ -488,6 +505,33 @@ func (s *PublicServer) newTemplateData(r *http.Request) *TemplateData {
 	return t
 }
 
+func (s *PublicServer) notarynetEnabled() bool {
+	provider, ok := s.chain.(interface{ NotarizationAPIHandler() http.Handler })
+	return ok && provider.NotarizationAPIHandler() != nil
+}
+
+func configuredNetworkLinks(configured map[string]string) []NetworkLink {
+	links := make([]NetworkLink, 0, len(configured))
+	for label, target := range configured {
+		parsed, err := url.Parse(target)
+		if err != nil || label == "" || target == "" || strings.HasPrefix(target, "//") || strings.Contains(target, "\\") || strings.ContainsAny(target, "\r\n\x00") {
+			continue
+		}
+		if parsed.IsAbs() {
+			host := strings.ToLower(parsed.Hostname())
+			ip := net.ParseIP(host)
+			if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || parsed.Port() == "" || (host != "localhost" && (ip == nil || !ip.IsLoopback())) || parsed.Fragment != "" {
+				continue
+			}
+		} else if parsed.Host != "" || !strings.HasPrefix(parsed.Path, "/") || parsed.Fragment != "" {
+			continue
+		}
+		links = append(links, NetworkLink{Label: label, URL: template.URL(target)})
+	}
+	sort.Slice(links, func(i, j int) bool { return links[i].Label < links[j].Label })
+	return links
+}
+
 func (s *PublicServer) newTemplateDataWithError(error *api.APIError, r *http.Request) *TemplateData {
 	td := s.newTemplateData(r)
 	td.Error = error
@@ -503,6 +547,7 @@ const (
 	blockTpl
 	sendTransactionTpl
 	mempoolTpl
+	notarizationsTpl
 	nftDetailTpl
 
 	publicTplCount
@@ -544,9 +589,19 @@ type TemplateData struct {
 	CurrentSecondaryCoinRate float64
 	CurrentTicker            *common.CurrencyRatesTicker
 	SecondaryCurrencies      []string
+	Notarynet                bool
+	NotarynetAPIPath         string
+	NotarizationsPagePath    string
+	NetworkLinks             []NetworkLink
 	TxDate                   string
 	TxSecondaryCoinRate      float64
 	TxTicker                 *common.CurrencyRatesTicker
+}
+
+// NetworkLink is a validated local link to an operator-configured sibling instance.
+type NetworkLink struct {
+	Label string
+	URL   template.URL
 }
 
 func defaultTxTemplate(chainType bchain.ChainType) string {
@@ -671,6 +726,7 @@ func (s *PublicServer) parseTemplates() []*template.Template {
 	}
 	t[xpubTpl] = createTemplate("./static/templates/xpub.html", "./static/templates/txdetail.html", "./static/templates/paging.html", "./static/templates/base.html")
 	t[mempoolTpl] = createTemplate("./static/templates/mempool.html", "./static/templates/paging.html", "./static/templates/base.html")
+	t[notarizationsTpl] = createTemplate("./static/templates/notarizations.html", "./static/templates/base.html")
 	return t
 }
 
@@ -1235,6 +1291,13 @@ func (s *PublicServer) explorerIndex(w http.ResponseWriter, r *http.Request) (tp
 	data := s.newTemplateData(r)
 	data.Info = si
 	return indexTpl, data, nil
+}
+
+func (s *PublicServer) explorerNotarizations(w http.ResponseWriter, r *http.Request) (tpl, *TemplateData, error) {
+	if !s.notarynetEnabled() {
+		return errorTpl, nil, api.NewAPIError("Notarizations are available only on Notarynet", true)
+	}
+	return notarizationsTpl, s.newTemplateData(r), nil
 }
 
 func (s *PublicServer) explorerSearch(w http.ResponseWriter, r *http.Request) (tpl, *TemplateData, error) {

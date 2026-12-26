@@ -695,6 +695,10 @@ func TestRocksDB_Index_BitcoinType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, bestHeight, _, _ := d.is.GetSyncState()
+	if bestHeight != 225493 {
+		t.Fatalf("InternalState best height after disconnect: got %v, expected 225493", bestHeight)
+	}
 	verifyAfterBitcoinTypeBlock1(t, d, true)
 	if err := checkColumn(d, cfTransactions, []keyPair{}); err != nil {
 		{
