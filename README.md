@@ -2,6 +2,40 @@
 
 # Blockbook
 
+## BTG contributor and upstream credit
+
+[MentalNomad](https://github.com/MentalNomad) is the contributor of this Bitcoin Gold adaptation and source snapshot. GPT Astra performed substantial coding work on the BTG changes. The bulk of the code was forked from [Trezor’s Blockbook](https://github.com/trezor/blockbook), whose authors retain credit for their work. Upstream copyright and licensing notices are retained; see [COPYING](COPYING). This snapshot was prepared on 2026-12-19 and is not an official upstream or Bitcoin Gold release.
+
+## Bitcoin Gold candidate
+
+This branch extends Trezor [v0.6.0](https://github.com/trezor/blockbook/releases/tag/v0.6.0)
+(`6e1299a`). The private notarynet CI build labels it `0.6.0-btg-candidate.3`.
+The community mainnet service has separate, unknown build provenance.
+
+Use Linux AMD64 with Go 1.25.3 and RocksDB 9.10 for these commands.
+Run them in the source root. Each generator run replaces the previous output.
+
+```sh
+go test -mod=readonly -count=1 -tags=unittest ./bchain/coins/btg ./server ./build/tools
+go run -mod=readonly ./build/templates/generate.go bgold_testnet3
+cp build/pkg-defs/blockbook/blockchaincfg.json /tmp/btg-testnet3.json
+go run -mod=readonly ./build/templates/generate.go bgold_notarynet
+cp build/pkg-defs/blockbook/blockchaincfg.json /tmp/btg-notarynet.json
+go build -mod=readonly -trimpath -buildvcs=false -o build/blockbook -ldflags "-s -w -X github.com/trezor/blockbook/common.version=0.6.0-btg-candidate.3" .
+```
+
+Use operator-supplied Core nodes, separate index directories, private RPC
+credentials and distinct loopback listeners. The notarynet signing challenge
+must match Core. Open
+`/notarizations` on the notarynet instance or request
+`/api/v2/notarizations?height=972514`. The latest 50 notes are a display
+window. The API can follow an older branch and reports missing ancestry
+as a gap. A failed feed page cannot contribute notes to a corrected retry.
+
+Local coverage includes regtest, Testnet3 genesis with fixture-only loopback
+download permission, and a private development notarynet. Public Testnet3
+history and production deployment remain unqualified.
+
 **Blockbook** is a back-end service for Trezor Suite. The main features of **Blockbook** are:
 
 -   index of addresses and address balances of the connected block chain
@@ -82,3 +116,8 @@ List of environment variables that affect Blockbook's behavior is [here](/docs/e
 ## Security Note
 
 WebSocket origin checks are not enforced by default. If you expose Blockbook without a proxy that restricts origins, it is your responsibility to configure the origin allowlist (or equivalent controls). See `docs/env.md` for details.
+
+## Review scope
+
+This draft compares the public BTG source snapshot with a scoped upstream baseline.
+The original snapshot documents the test scope. This comparison adds no release qualification.
