@@ -1,0 +1,155 @@
+{{define "specific"}}
+<h1>Bitcoin Gold notarizations</h1>
+<div id="notary-app" data-api-path="{{.NotarynetAPIPath}}" hidden></div>
+<p id="notary-state" role="status" aria-live="polite">Loading notarization evidence…</p>
+<p id="notary-identity"></p>
+<form id="notary-query" class="row g-3 align-items-end">
+    <div class="col-md-6">
+        <label for="notary-chain" class="form-label">BTG branch</label>
+        <select id="notary-chain" class="form-select" aria-label="BTG branch">
+            <option value="">Latest branch</option>
+        </select>
+    </div>
+    <div class="col-md-3">
+        <label for="notary-height" class="form-label">BTG height</label>
+        <input id="notary-height" class="form-control" type="number" min="0" max="4294967295" inputmode="numeric">
+    </div>
+    <div class="col-md-3"><button class="btn btn-primary" type="submit">View height</button></div>
+</form>
+<nav class="d-flex gap-2 my-3" aria-label="Branch pages">
+    <button id="notary-prev" class="btn btn-outline-secondary" type="button">Previous branches</button>
+    <button id="notary-next" class="btn btn-outline-secondary" type="button">Next branches</button>
+</nav>
+<section id="notary-lookup" aria-live="polite"></section>
+<main id="notary-notes" aria-live="polite"></main>
+<script>
+(() => {
+    const apiPath = document.getElementById("notary-app").dataset.apiPath;
+    const prefix = apiPath.slice(0, -"api/v2/notarizations".length);
+    const state = document.getElementById("notary-state");
+    const identity = document.getElementById("notary-identity");
+    const branch = document.getElementById("notary-chain");
+    const height = document.getElementById("notary-height");
+    const lookup = document.getElementById("notary-lookup");
+    const notes = document.getElementById("notary-notes");
+    const previous = document.getElementById("notary-prev");
+    const next = document.getElementById("notary-next");
+    let requestGeneration = 0;
+    let activeRequest = null;
+    let totalChains = 0;
+    let chainOffset = 0;
+
+    const makeLink = (path, text) => {
+        const link = document.createElement("a");
+        link.href = path;
+        link.textContent = text;
+        return link;
+    };
+
+    const setQuery = (nextOffset) => {
+        const query = new URLSearchParams(location.search);
+        if (branch.value) query.set("chain", branch.value);
+        else query.delete("chain");
+        if (height.value !== "") query.set("height", height.value);
+        else query.delete("height");
+        if (nextOffset > 0) query.set("chainOffset", String(nextOffset));
+        else query.delete("chainOffset");
+        history.replaceState(null, "", location.pathname + (query.size ? `?${query}` : ""));
+        load();
+    };
+
+    const showBlock = (record) => {
+        const card = document.createElement("article");
+        card.className = "card mb-3";
+        const body = document.createElement("div");
+        body.className = "card-body";
+        const title = document.createElement("h2");
+        title.className = "h5";
+        title.textContent = `BTG height ${record.height}`;
+        const details = document.createElement("p");
+        details.textContent = `Notary depth ${record.depth}; exact weight ${record.weight} (= depth²); source validation: intrinsic-pow.`;
+        const links = document.createElement("p");
+        links.append(makeLink(`${prefix}block/${record.notaryHash}`, "Containing notary block"));
+        links.append(document.createTextNode(" · "));
+        links.append(makeLink(`${prefix}tx/${record.txid}`, "Notarization transaction"));
+        const hash = document.createElement("code");
+        hash.textContent = record.hash;
+        body.append(title, details, links, hash);
+        card.append(body);
+        return card;
+    };
+
+    async function load() {
+        const generation = ++requestGeneration;
+        if (activeRequest) activeRequest.abort();
+        activeRequest = new AbortController();
+        const query = new URLSearchParams(location.search);
+        state.className = "";
+        state.textContent = "Loading notarization evidence…";
+        identity.textContent = "";
+        lookup.replaceChildren();
+        notes.replaceChildren();
+        previous.disabled = true;
+        next.disabled = true;
+        try {
+            const response = await fetch(`${apiPath}?${query}`, {signal: activeRequest.signal});
+            if (!response.ok) throw new Error("Evidence source unavailable");
+            const data = await response.json();
+            if (generation !== requestGeneration) return;
+            if (data.error) throw new Error("Evidence source unavailable");
+            chainOffset = data.chainOffset || 0;
+            totalChains = data.totalChains || 0;
+            branch.replaceChildren(new Option("Latest branch", ""));
+            for (const item of data.chains || []) {
+                branch.add(new Option(`${item.tipHash.slice(0, 12)}… · BTG height ${item.tipHeight}`, item.tipHash));
+            }
+            const selectedHash = query.get("chain") || (data.selectedChain && data.selectedChain.tipHash) || "";
+            if (selectedHash && !Array.from(branch.options).some((option) => option.value === selectedHash)) {
+                branch.add(new Option(`${selectedHash.slice(0, 12)}… · selected anchor`, selectedHash));
+            }
+            branch.value = selectedHash;
+            height.value = query.get("height") || "";
+            identity.textContent = `Genesis ${data.network.genesisHash} · challenge ${data.network.challengeHash} · snapshot ${data.snapshot.hash} at ${data.snapshot.height}`;
+            if (data.status === "syncing") {
+                state.textContent = `Evidence feed is syncing at notary height ${data.progress.nextHeight}, offset ${data.progress.nextOffset}. Partial branches and absence results are hidden.`;
+                return;
+            }
+            state.textContent = `Evidence snapshot ${data.snapshot.height} · ${data.validation}. Evidence ancestry and BTG mainnet membership are not anchored by this view.`;
+            if (data.lookup) {
+                if (data.lookup.status === "found") lookup.append(showBlock(data.lookup.block));
+                else {
+                    const message = document.createElement("p");
+                    message.textContent = data.lookup.status === "gap" ? "The selected branch has an ancestry gap at this height." : "No notarization was found at this height.";
+                    lookup.append(message);
+                }
+            }
+            for (const item of data.notes || []) notes.append(showBlock(item));
+            if (!data.notes?.length) notes.textContent = "No notarization notes are available for this branch.";
+            previous.disabled = chainOffset <= 0;
+            next.disabled = chainOffset + (data.chains || []).length >= totalChains;
+        } catch (error) {
+            if (generation !== requestGeneration || error.name === "AbortError") return;
+            state.className = "text-danger";
+            state.textContent = "Notarization evidence is temporarily unavailable. Try again shortly.";
+            identity.textContent = "";
+            lookup.replaceChildren();
+            notes.replaceChildren();
+        } finally {
+            if (generation === requestGeneration) activeRequest = null;
+        }
+    }
+
+    document.getElementById("notary-query").addEventListener("submit", (event) => {
+        event.preventDefault();
+        setQuery(0);
+    });
+    branch.addEventListener("change", () => setQuery(0));
+    previous.addEventListener("click", () => setQuery(Math.max(0, chainOffset - 50)));
+    next.addEventListener("click", () => setQuery(chainOffset + 50));
+    load();
+    window.setInterval(() => {
+        if (!activeRequest) load();
+    }, 30000);
+})();
+</script>
+{{end}}
